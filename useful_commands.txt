@@ -1,0 +1,9 @@
+cmake --build build
+sudo python3 read_from_pico.py 
+sudo  dmesg | tail
+
+[56251.237018] usb 1-4: New USB device strings: Mfr=1, Product=2, SerialNumber=3
+[56251.237022] usb 1-4: Product: Pico
+[56251.237026] usb 1-4: Manufacturer: Raspberry Pi
+[56251.237029] usb 1-4: SerialNumber: BE28A20A40C8D510
+[56251.240716] cdc_acm 1-4:1.0: ttyACM0: USB ACM device
