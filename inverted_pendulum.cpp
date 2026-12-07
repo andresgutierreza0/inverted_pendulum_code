@@ -2,8 +2,44 @@
 #include "hardware/i2c.h"
 #include "hardware/uart.h"
 #include "stdio.h"
+#include "pico/multicore.h"
+#include "hardware/i2c.h"
 
-int main()
+#include <stdio.h>
+#include <atomic>
+#include <cstdint>
+
+#define I2C_PORT i2c1
+#define SENSOR_ADDR 0x36
+#define SDA_PIN 10
+#define SCL_PIN 11
+#define REG_RAW_ANGLE_1 0x0C
+
+std::atomic<std::uint32_t> step_period_us{1000};
+
+void core1_entry_motor_step() {
+    while (1) {
+        printf("Core 1 is running\n");
+        printf("Step period: %d us\n", step_period_us.load());
+        sleep_ms(step_period_us.load());
+    }
+}
+
+int read_angle_from_sensor() {
+    const uint8_t reg = REG_RAW_ANGLE_1;
+    uint8_t raw_angle[2];
+
+    if (i2c_write_blocking(I2C_PORT, SENSOR_ADDR, &reg, 1, true) != 1) {
+        return -1;
+    }
+    if (i2c_read_blocking(I2C_PORT, SENSOR_ADDR, raw_angle, 2, false) != 2) {
+        return -1;
+    }
+
+    return ((raw_angle[0] & 0x0F) << 8) | raw_angle[1];
+}
+
+int main() 
 {
     stdio_init_all();
 
@@ -46,11 +82,25 @@ int main()
     gpio_set_dir(STEP_PIN, GPIO_OUT);
     gpio_put(STEP_PIN, 0);
 
-    int sens_addr = 0x36;
+    int raw_angle = 0;
     int u = 0;
     stdio_init_all();
 
+    multicore_launch_core1(core1_entry_motor_step);
+    
     while (true) {
+        printf("Core 0 is running\n");
+        raw_angle = read_angle_from_sensor();
+        if (raw_angle < 0) {
+            printf("AS5600 I2C read failed\n");
+        } else {
+            printf("Raw angle: %d\n", raw_angle);
+        }
+        step_period_us = 1000;
+        sleep_ms(100);
+    }
+
+    while (false) {
 
         
         printf("Moving forward\n");
@@ -62,6 +112,7 @@ int main()
             gpio_put(STEP_PIN, 0);
             sleep_us(2000);
             u++;
+            
         }
 
 
@@ -75,6 +126,9 @@ int main()
             sleep_us(2000);
             u++;
         }
-        
+        if (step_period_us >2000) {
+            step_period_us = 0;
+        }
+        step_period_us += 1;
     }
 }

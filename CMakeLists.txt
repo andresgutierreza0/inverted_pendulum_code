@@ -46,7 +46,8 @@ pico_enable_stdio_usb(inverted_pendulum 0)
 
 # Add the standard library to the build
 target_link_libraries(inverted_pendulum
-        pico_stdlib)
+        pico_stdlib
+        pico_multicore)
 
 pico_enable_stdio_usb(inverted_pendulum 1)
 pico_enable_stdio_uart(inverted_pendulum 0)
