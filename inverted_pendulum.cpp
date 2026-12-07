@@ -4,6 +4,7 @@
 #include "stdio.h"
 #include "pico/multicore.h"
 #include "hardware/i2c.h"
+#include "pico/time.h"
 
 #include <stdio.h>
 #include <atomic>
@@ -15,13 +16,54 @@
 #define SCL_PIN 11
 #define REG_RAW_ANGLE_1 0x0C
 
-std::atomic<std::uint32_t> step_period_us{1000};
+#define EN_PIN 1
+#define MS1_PIN 2
+#define MS2_PIN 3
+#define MS3_PIN 4
+#define STEP_PIN 7
+#define DIR_PIN 8
+#define I2C_SDA_PIN 10
+#define I2C_SCL_PIN 11
+
+constexpr std::uint16_t ANGLE_ZERO_OFFSET = -6;
+
+std::atomic<std::int16_t> step_period_us{1000};
+
+constexpr std::int64_t STEP_PULSE_WIDTH_US = 2;
+bool step_pin_high = false;
+
+std::int64_t get_step_period_us() {
+    const std::int32_t period_us = step_period_us.load(std::memory_order_relaxed);
+    return period_us > STEP_PULSE_WIDTH_US ? period_us : STEP_PULSE_WIDTH_US + 1;
+}
+
+bool motor_step_timer_callback(repeating_timer_t *timer) {
+    if (step_pin_high) {
+        gpio_put(STEP_PIN, 0);
+        step_pin_high = false;
+        timer->delay_us = -(get_step_period_us() - STEP_PULSE_WIDTH_US);
+    } else {
+        gpio_put(STEP_PIN, 1);
+        step_pin_high = true;
+        timer->delay_us = -STEP_PULSE_WIDTH_US;
+    }
+    return true;
+}
 
 void core1_entry_motor_step() {
-    while (1) {
-        printf("Core 1 is running\n");
-        printf("Step period: %d us\n", step_period_us.load());
-        sleep_ms(step_period_us.load());
+    alarm_pool_t *alarm_pool = alarm_pool_create_with_unused_hardware_alarm(1);
+    if (!alarm_pool) {
+        panic("Failed to create core 1 alarm pool");
+    }
+
+    repeating_timer_t step_timer;
+    if (!alarm_pool_add_repeating_timer_us(
+            alarm_pool, -get_step_period_us(), motor_step_timer_callback, nullptr, &step_timer)) {
+        panic("Failed to create motor step timer");
+    }
+
+    while (true) {
+        __wfi();
     }
 }
 
@@ -35,22 +77,16 @@ int read_angle_from_sensor() {
     if (i2c_read_blocking(I2C_PORT, SENSOR_ADDR, raw_angle, 2, false) != 2) {
         return -1;
     }
-
-    return ((raw_angle[0] & 0x0F) << 8) | raw_angle[1];
+    
+    const int angle = ((raw_angle[0] & 0x0F) << 8) | raw_angle[1];
+    return (angle - ANGLE_ZERO_OFFSET + 4096) % 4096;
 }
 
 int main() 
 {
     stdio_init_all();
 
-    const uint EN_PIN = 1;
-    const uint MS1_PIN = 2;
-    const uint MS2_PIN = 3;
-    const uint MS3_PIN = 4;
-    const uint STEP_PIN = 7;
-    const uint DIR_PIN = 8;
-    const uint I2C_SDA_PIN = 10;
-    const uint I2C_SCL_PIN = 11;
+    
 
     i2c_init(i2c1, 400 * 1000);
     gpio_set_function(I2C_SDA_PIN, GPIO_FUNC_I2C);
@@ -84,11 +120,12 @@ int main()
 
     int raw_angle = 0;
     int u = 0;
+    int controller_output = 0;
     stdio_init_all();
 
     multicore_launch_core1(core1_entry_motor_step);
-    
-    while (true) {
+
+    while (false) {
         printf("Core 0 is running\n");
         raw_angle = read_angle_from_sensor();
         if (raw_angle < 0) {
@@ -96,39 +133,49 @@ int main()
         } else {
             printf("Raw angle: %d\n", raw_angle);
         }
+        //The output of the contoller is between -10000 to 10000, -10000 being the maximum speed in one direction and 10000 being the maximum speed in the other direction. The output of the controller is used to set the step period of the stepper motor. The step period is calculated as follows:
+        //max speed. min step period in microseconds: 100
+        //min speed. max step period in microseconds: 10000
         step_period_us = 1000;
+        if (controller_output < 100 && controller_output > -100) {
+            step_period_us = 20000;
+        }
+        else if (controller_output > 0) {
+            step_period_us = 10000 - (controller_output * 9000 / 10000);
+            gpio_put(DIR_PIN, 1);
+        } else if (controller_output < 0) {
+            step_period_us = 10000 + (controller_output * 9000 / 10000);
+            gpio_put(DIR_PIN, 0);
+        }
+        
+    
         sleep_ms(100);
     }
 
-    while (false) {
-
+     while (true) {
+        int a = 100;
+        int b = 200; 
         
         printf("Moving forward\n");
         u = 0;
         gpio_put(DIR_PIN, 1);
-        while (u < 20) {
+        while (u < a) {
             gpio_put(STEP_PIN, 1);
-            sleep_us(2000);
+            sleep_us(b);
             gpio_put(STEP_PIN, 0);
-            sleep_us(2000);
+            sleep_us(b);
             u++;
-            
         }
 
 
         printf("Moving backward\n");
         u = 0;
         gpio_put(DIR_PIN, 0);
-        while (u < 20) {
+        while (u < a) {
             gpio_put(STEP_PIN, 1);
-            sleep_us(2000);
+            sleep_us(b);
             gpio_put(STEP_PIN, 0);
-            sleep_us(2000);
+            sleep_us(b);
             u++;
         }
-        if (step_period_us >2000) {
-            step_period_us = 0;
-        }
-        step_period_us += 1;
-    }
 }
