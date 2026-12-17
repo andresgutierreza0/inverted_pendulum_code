@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <atomic>
 #include <cstdint>
+#include <cmath>
 
 #define I2C_PORT i2c1
 #define SENSOR_ADDR 0x36
@@ -24,6 +25,13 @@
 #define DIR_PIN 8
 #define I2C_SDA_PIN 10
 #define I2C_SCL_PIN 11
+
+#define controller_period_us 1000000
+#define limit_rise_up_angle 114 //(4096/360)*10 = 114
+#define P 1
+#define I 0
+#define D 0
+
 
 constexpr std::uint16_t ANGLE_ZERO_OFFSET = -6;
 
@@ -82,6 +90,10 @@ int read_angle_from_sensor() {
     return (angle - ANGLE_ZERO_OFFSET + 4096) % 4096;
 }
 
+int sign(int x) {
+    return (x > 0) - (x < 0);
+}
+
 int main() 
 {
     stdio_init_all();
@@ -121,26 +133,40 @@ int main()
     int raw_angle = 0;
     int u = 0;
     int controller_output = 0;
+    int prev_raw_angle = 0;
+    int speed_angle = 0;
     stdio_init_all();
 
     multicore_launch_core1(core1_entry_motor_step);
 
-    while (false) {
+    while (true) {
         printf("Core 0 is running\n");
         raw_angle = read_angle_from_sensor();
+        speed_angle = (raw_angle - prev_raw_angle)/controller_period_us;
+        prev_raw_angle = raw_angle;
+
         if (raw_angle < 0) {
             printf("AS5600 I2C read failed\n");
         } else {
             printf("Raw angle: %d\n", raw_angle);
+        }
+
+        if (limit_rise_up_angle < raw_angle && raw_angle < 4096 - limit_rise_up_angle) {
+            controller_output = -10000 * sign(speed_angle) * sign(cos(raw_angle * 2 * 3.14159 / 4095));
+        }
+        else{
+            controller_output = P*(raw_angle - 2048) + I*speed_angle + D*(speed_angle - prev_raw_angle);
+
         }
         //The output of the contoller is between -10000 to 10000, -10000 being the maximum speed in one direction and 10000 being the maximum speed in the other direction. The output of the controller is used to set the step period of the stepper motor. The step period is calculated as follows:
         //max speed. min step period in microseconds: 100
         //min speed. max step period in microseconds: 10000
         step_period_us = 1000;
         if (controller_output < 100 && controller_output > -100) {
+            //speed close to zero
             step_period_us = 20000;
         }
-        else if (controller_output > 0) {
+        else if (controller_output > 99) {
             step_period_us = 10000 - (controller_output * 9000 / 10000);
             gpio_put(DIR_PIN, 1);
         } else if (controller_output < 0) {
@@ -149,10 +175,10 @@ int main()
         }
         
     
-        sleep_ms(100);
+        sleep_us(controller_period_us);
     }
 
-     while (true) {
+     while (false) {
         int a = 100;
         int b = 200; 
         
@@ -178,4 +204,5 @@ int main()
             sleep_us(b);
             u++;
         }
+    }
 }
